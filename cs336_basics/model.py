@@ -3,11 +3,41 @@ import torch
 from einops import einsum
 
 
-class RoPE:
+def softmax(x: torch.Tensor, i: int = -1) -> torch.Tensor:
+    x_max = torch.max(x, dim=i, keepdim=True)[0]
+    e_x = torch.exp(x - x_max)
+    return e_x / e_x.sum(dim=i, keepdim=True)
+
+
+class RoPE(nn.Module):
     def __init__(self, theta: float, d_k: int, max_seq_len: int, device: torch.device | None = None):
-        pass
+        super().__init__()
+        self.theta = theta
+        self.d_k = d_k
+        self.max_seq_len = max_seq_len
+        self.device = device
+        k_exp = torch.arange(0, self.d_k, 2, device=self.device)
+        inv_freq = 1.0 / self.theta ** (k_exp / self.d_k)
+        position = torch.arange(self.max_seq_len, device=self.device)
+        freqs = torch.outer(position, inv_freq)
+        cos_cached = torch.cos(freqs)
+        sin_cached = torch.sin(freqs)
+        self.register_buffer("cos_cached", cos_cached, persistent=False)
+        self.register_buffer("sin_cached", sin_cached, persistent=False)
+        
+
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
-        pass
+        cos_cached = self.cos_cached[token_positions]
+        sin_cached = self.sin_cached[token_positions]
+        
+        even_x = x[..., 0::2]
+        odd_x = x[..., 1::2]
+        new_even_x = cos_cached * even_x - sin_cached * odd_x
+        new_odd_x = sin_cached * even_x + cos_cached * odd_x
+        paired = torch.stack([new_even_x, new_odd_x], dim=-1)
+
+        return paired.flatten(-2)
+
 
 
 
