@@ -3,11 +3,81 @@ import torch
 from einops import einsum
 
 
+def scaled_dot_product_attention(Q, K, V, mask=None) -> torch.Tensor:
+    dk = Q.size(-1)
+    scores = einsum(Q, K, "... q d_k, ... k d_k -> ... q k") * (dk ** -0.5)
+    if mask is not None:
+        scores = scores.masked_fill(~mask, float("-inf"))
+    attn = softmax(scores, -1)
+    return einsum(attn, V, "... q k, ... k d_v -> ... q d_v") 
+
 def softmax(x: torch.Tensor, i: int = -1) -> torch.Tensor:
     x_max = torch.max(x, dim=i, keepdim=True)[0]
     e_x = torch.exp(x - x_max)
     return e_x / e_x.sum(dim=i, keepdim=True)
 
+
+class TransformerLM(nn.Module):
+    def __init__(self, vocab_size: int, context_length: int, d_model: int, num_layers: int, num_heads: int, d_ff: int, rope_theta: float | None = None, device=None, dtype=None):
+        super().__init__()
+        self.token_embeddings = Embedding(vocab_size, d_model, device=device, dtype=dtype)
+        self.rope = RoPE(rope_theta, d_model // num_heads, context_length, device=device) if rope_theta is not None else None
+        self.layers = nn.ModuleList([
+            TransformerBlock(d_model, num_heads, d_ff, device=device, dtype=dtype, max_seq_len=context_length, rope=self.rope) 
+            for _ in range(num_layers)
+            ])
+        self.ln_final = RMSNorm(d_model, device=device, dtype=dtype)
+        self.lm_head = Linear(d_model, vocab_size, device=device, dtype=dtype)
+
+    def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
+        x = self.token_embeddings(token_ids)
+        for layer in self.layers:
+            x = layer(x)
+        x = self.ln_final(x)
+        return self.lm_head(x)
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model: int, num_heads: int, d_ff: int, device=None, dtype=None, theta: float | None = None, max_seq_len: int = 2048, rope=None):
+        super().__init__()
+        self.d_ff = d_ff
+        self.max_seq_len = max_seq_len
+        self.ln1 = RMSNorm(d_model, device=device, dtype=dtype)
+        self.ln2 = RMSNorm(d_model, device=device, dtype=dtype)
+        self.attn = MultiHeadSelfAttention(d_model, num_heads, device=device, dtype=dtype, theta=theta, max_seq_len=max_seq_len, rope=rope)
+        self.ffn = SwiGLU(d_model, d_ff, device=device, dtype=dtype)
+            
+    def forward(self, in_features: torch.Tensor, token_positions: None | torch.Tensor = None) -> torch.Tensor:
+        if token_positions is None:
+            token_positions = torch.arange(in_features.shape[-2], device=in_features.device)
+        x = in_features + self.attn(self.ln1(in_features), token_positions)
+        x = x + self.ffn(self.ln2(x))
+        return x
+  
+
+class MultiHeadSelfAttention(nn.Module):
+    def __init__(self, d_model: int, num_heads: int, device=None, dtype=None, theta: float | None = None, max_seq_len: int = 2048, rope=None):
+        super().__init__()
+        self.num_heads = num_heads
+        self.head_dim = d_model // self.num_heads
+        self.qkv_proj = Linear(d_model, d_model * 3, device=device, dtype=dtype)
+        self.output_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.rope = RoPE(theta, self.head_dim, max_seq_len, device=device) if theta is not None and rope is None else rope
+
+    def forward(self,  in_features: torch.Tensor, token_positions: None | torch.Tensor = None) -> torch.Tensor:
+        *b, t, d = in_features.shape
+        qkv = self.qkv_proj(in_features).view(*b, t, 3, self.num_heads, self.head_dim)
+        q, k, v = qkv.unbind(dim=-3)
+        q = q.transpose(-3, -2)
+        k = k.transpose(-3, -2)
+        v = v.transpose(-3, -2)
+        if self.rope is not None and token_positions is not None:
+            q = self.rope(q, token_positions)
+            k = self.rope(k, token_positions)
+        mask =  torch.tril(torch.ones(t, t, device=in_features.device, dtype=torch.bool))
+        attn = scaled_dot_product_attention(q, k, v, mask)
+        out = attn.transpose(-3, -2).reshape(*b, t, d)
+        return self.output_proj(out)
 
 class RoPE(nn.Module):
     def __init__(self, theta: float, d_k: int, max_seq_len: int, device: torch.device | None = None):

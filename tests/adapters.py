@@ -113,8 +113,7 @@ def run_scaled_dot_product_attention(
     Returns:
         Float[Tensor, " ... queries d_v"]: Output of SDPA
     """
-    raise NotImplementedError
-
+    return scaled_dot_product_attention(Q, K, V, mask)
 
 def run_multihead_self_attention(
     d_model: int,
@@ -147,8 +146,10 @@ def run_multihead_self_attention(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
-
+    mha = MultiHeadSelfAttention(d_model, num_heads, device=q_proj_weight.device, dtype=q_proj_weight.dtype)
+    qkv_weight = torch.cat([q_proj_weight, k_proj_weight, v_proj_weight], dim=0)
+    mha.load_state_dict({"qkv_proj.weight": qkv_weight, "output_proj.weight": o_proj_weight})
+    return mha.forward(in_features)
 
 def run_multihead_self_attention_with_rope(
     d_model: int,
@@ -187,8 +188,11 @@ def run_multihead_self_attention_with_rope(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
 
+    mha = MultiHeadSelfAttention(d_model, num_heads, device=q_proj_weight.device, dtype=q_proj_weight.dtype, theta=theta, max_seq_len=max_seq_len)
+    qkv_weight = torch.cat([q_proj_weight, k_proj_weight, v_proj_weight], dim=0)
+    mha.load_state_dict({"qkv_proj.weight": qkv_weight, "output_proj.weight": o_proj_weight})
+    return mha.forward(in_features, token_positions)
 
 def run_rope(
     d_k: int,
@@ -282,8 +286,21 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"] Tensor with the output of
         running the Transformer block on the input features while using RoPE.
     """
-    raise NotImplementedError
-
+    block = TransformerBlock(d_model, num_heads, d_ff, device=weights["attn.q_proj.weight"].device, dtype=weights["attn.q_proj.weight"].dtype, theta=theta, max_seq_len=max_seq_len)
+    sd = {
+    "ln1.weight": weights["ln1.weight"],
+    "ln2.weight": weights["ln2.weight"],
+    "attn.qkv_proj.weight": torch.cat(
+        [weights["attn.q_proj.weight"],
+         weights["attn.k_proj.weight"],
+         weights["attn.v_proj.weight"]], dim=0),
+    "attn.output_proj.weight": weights["attn.output_proj.weight"],
+    "ffn.w1.weight": weights["ffn.w1.weight"],
+    "ffn.w2.weight": weights["ffn.w2.weight"],
+    "ffn.w3.weight": weights["ffn.w3.weight"],
+    }
+    block.load_state_dict(sd)
+    return block(in_features)
 
 def run_transformer_lm(
     vocab_size: int,
@@ -364,7 +381,23 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    llm = TransformerLM(vocab_size, context_length, d_model, num_layers, num_heads, d_ff, rope_theta, device=weights["token_embeddings.weight"].device, dtype=weights["token_embeddings.weight"].dtype)
+    sd = {
+        "token_embeddings.weight": weights["token_embeddings.weight"],
+        "ln_final.weight": weights["ln_final.weight"],
+        "lm_head.weight": weights["lm_head.weight"],
+    }
+    for i in range(num_layers): 
+        sd[f"layers.{i}.attn.output_proj.weight"] = weights[f"layers.{i}.attn.output_proj.weight"]
+        sd[f"layers.{i}.ln1.weight"] = weights[f"layers.{i}.ln1.weight"]
+        sd[f"layers.{i}.ln2.weight"] = weights[f"layers.{i}.ln2.weight"]
+        sd[f"layers.{i}.attn.qkv_proj.weight"] = torch.cat([weights[f"layers.{i}.attn.q_proj.weight"], weights[f"layers.{i}.attn.k_proj.weight"], weights[f"layers.{i}.attn.v_proj.weight"]], dim=0)
+        sd[f"layers.{i}.ffn.w1.weight"] = weights[f"layers.{i}.ffn.w1.weight"]
+        sd[f"layers.{i}.ffn.w2.weight"] = weights[f"layers.{i}.ffn.w2.weight"]
+        sd[f"layers.{i}.ffn.w3.weight"] = weights[f"layers.{i}.ffn.w3.weight"]
+    llm.load_state_dict(sd)
+    return llm(in_indices)
+
 
 
 def run_rmsnorm(
