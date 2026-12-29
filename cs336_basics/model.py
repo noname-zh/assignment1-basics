@@ -1,7 +1,7 @@
 import torch.nn as nn
 import torch
 from einops import einsum
-
+from cs336_basics.nn_utils import *
 
 def scaled_dot_product_attention(Q, K, V, mask=None) -> torch.Tensor:
     dk = Q.size(-1)
@@ -11,10 +11,7 @@ def scaled_dot_product_attention(Q, K, V, mask=None) -> torch.Tensor:
     attn = softmax(scores, -1)
     return einsum(attn, V, "... q k, ... k d_v -> ... q d_v") 
 
-def softmax(x: torch.Tensor, i: int = -1) -> torch.Tensor:
-    x_max = torch.max(x, dim=i, keepdim=True)[0]
-    e_x = torch.exp(x - x_max)
-    return e_x / e_x.sum(dim=i, keepdim=True)
+
 
 
 class TransformerLM(nn.Module):
@@ -182,3 +179,45 @@ class Linear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return einsum(x, self.weight, "... input, output input -> ... output")
+
+
+
+if __name__ == "__main__":
+    vocab_size = 50257
+    context_length = 16384
+    d_model = 1600
+    num_layers = 48
+    num_heads = 25
+    d_ff = 4288
+    with torch.device("meta"):
+        model = TransformerLM(vocab_size=vocab_size, context_length=context_length, d_model=d_model, num_layers=num_layers, num_heads=num_heads, d_ff=d_ff)
+        params = sum(p.numel() for p in model.parameters())
+        print(f"Number of parameters: {params}, bytes: {params*4}")
+
+    p_emb = vocab_size * d_model
+    p_lm_head = vocab_size * d_model
+    flops_p_lm_head = 2 * vocab_size * d_model * context_length
+    p_ln_final = d_model
+    p_attn = d_model * d_model * 4
+    flops_p_attn = 2 * d_model * d_model * context_length * 4 
+    p_ffn = d_model * d_ff * 3
+    flops_p_ffn = 2 * d_model * d_ff * context_length * 3
+    p_blocks = num_layers * (d_model * 2 + p_attn + p_ffn)
+    flops_attn_scores = 2 * d_model * context_length * context_length + 2 * d_model * context_length * context_length
+    flops_p_blocks = num_layers * (flops_p_attn + flops_p_ffn + flops_attn_scores)
+    p_total = p_emb + p_lm_head + p_ln_final + p_blocks
+    flops_total = flops_p_lm_head + flops_p_blocks
+    print(f"Number of parameters: {p_total/1e9:.2f} B, bytes: {p_total*4/1e9:.2f} GB \n"
+    f"p_lm_head percentage: {p_lm_head / p_total * 100:.2f}% \n"
+    f"p_attn percentage: {48 * p_attn / p_total * 100:.2f}% \n"
+    f"p_ffn percentage: {48 * p_ffn / p_total * 100:.2f}% \n"
+    f"p_ln_final percentage: {p_ln_final / p_total * 100:.2f}% \n"
+    f"p_embeddings percentage: {p_emb / p_total * 100:.2f}% \n"
+    )
+    
+    print(f"Number of FLOPS: {flops_total/1e12:.2f} TFLOPS \n"
+    f"flops_p_lm_head percentage: {flops_p_lm_head / flops_total * 100:.2f}% \n"
+    f"flops_p_attn percentage: {48 * flops_p_attn / flops_total * 100:.2f}% \n"
+    f"flops_p_ffn percentage: {48 * flops_p_ffn / flops_total * 100:.2f}% \n"
+    f"flops_attn_scores percentage: {48 * flops_attn_scores / flops_total * 100:.2f}% \n"
+    )
